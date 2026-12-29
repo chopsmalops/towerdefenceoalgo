@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple Bunker Defense</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden; /* Prevent scrollbars */
+            background-color: #222;
+            color: white;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none; /* Let clicks pass through to canvas */
+        }
+
+        .hud-text {
+            font-size: 20px;
+            text-shadow: 1px 1px 3px #000;
+        }
+
+        #start-screen, #game-over-screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            pointer-events: auto; /* Re-enable clicks for buttons */
+        }
+
+        h1 { font-size: 48px; margin-bottom: 10px; color: #fff; }
+        p { font-size: 18px; margin-bottom: 20px; color: #ccc; }
+        
+        button {
+            padding: 12px 30px;
+            font-size: 20px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            cursor: pointer;
+            border-radius: 5px;
+            transition: transform 0.1s;
+        }
+
+        button:hover { background: #45a049; transform: scale(1.05); }
+        button:active { transform: scale(0.95); }
+
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer">
+        <div class="hud-text">Score: <span id="scoreEl">0</span></div>
+        <div class="hud-text">Wave: <span id="waveEl">1</span></div>
+    </div>
+
+    <!-- Start Screen -->
+    <div id="start-screen">
+        <h1>Block the Waves!</h1>
+        <p>Click on blue orbs to build walls. Survive as many waves as possible.</p>
+        <button id="startBtn">Start Game</button>
+    </div>
+
+    <!-- Game Over Screen -->
+    <div id="game-over-screen" class="hidden">
+        <h1>Game Over</h1>
+        <p>The zombies arrived too soon.</p>
+        <div class="hud-text" id="finalScore">Score: 0</div>
+        <button id="restartBtn">Try Again</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+    // --- CONFIGURATION & SETUP ---
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // Center the game world
+    canvas.width = window.innerWidth * 0.8;
+    canvas.height = window.innerHeight * 0.6;
+
+    const centerX = canvas.width / 2;
+    const centerY = canvas.height - 100;
+
+    // Game State Variables
+    let animationId;
+    let score = 0;
+    let wave = 1;
+    let frames = 0;
+    
+    // Entities array (Enemies & Walls)
+    let enemies = [];
+    let bullets = [];
+    let particles = [];
+
+    // Player State
+    const player = {
+        x: centerX,
+        y: centerY - 60, // Base of the bunker
+        width: 120,
+        height: 40,
+        maxHealth: 100,
+        currentHealth: 100,
+        level: 1
+    };
+
+    // Input handling
+    let isMouseDown = false;
+
+    // --- RESIZE HANDLING ---
+    window.addEventListener('resize', () => {
+        canvas.width = window.innerWidth * 0.8;
+        canvas.height = window.innerHeight * 0.6;
+    });
+
+    // --- INPUT HANDLING ---
+    window.addEventListener('mousedown', (e) => {
+        if(e.target.tagName !== 'BUTTON') isMouseDown = true;
+    });
+    
+    window.addEventListener('mouseup', () => isMouseDown = false);
+
+    // --- GAME LOGIC ---
+
+    function createWeapon() {
+        const radius = 8; // Visual size of bullet/attack
+        return {
+            x: player.x,
+            y: player.y + 20,
+            radius: radius,
+            vx: (Math.random() - 0.5) * 2 // Small variance in spread
+        };
+    }
+
+    function createEnemy() {
+        const radius = 10;
+        return {
+            x: centerY - (Math.random() * 160 + 80), // Spread horizontally
+            y: centerY,
+            radius: radius,
+            hp: 10 + (wave * 5), // Get harder every wave
+            speed: 0.5 + (Math.random() * 0.4), // Random movement speed
+            color: '#3b2f2f'
+        };
+    }
+
+    function createBullet() {
+        return createWeapon();
+    }
+
+    function createExplosion(x, y) {
+        for(let i=0; i<10; i++) {
+            particles.push({
+                x: x,
+                y: y,
+                vx: (Math.random() - 0.5) * 4,
+                vy: (Math.random() - 0.5) * 4,
+                life: Math.random() * 60 + 30
+            });
+        }
+    }
+
+    let activeEnemy = null;
+    let bulletSpawnedThisTick = false;
+
+    function update() {
+        frames++;
+
+        // Spawning logic based on game state
+        if(wave > 2 && (frames % 300 === 0)) {
+            enemies.push(createEnemy());
+        }
+
+        if (wave > 5 && frames % 50 === 0) {
+            wave++;
+            document.getElementById('waveEl').innerText = wave;
+            
+            // Heal player briefly when levels pass
+            if(player.currentHealth < 1) {
+                player.currentHealth = Math.ceil(30 * (wave - 1));
+            }
+        }
+
+        // Player Movement / Health Logic
+        player.currentHealth -= 0.5;
+        if(player.currentHealth <= 0) {
+            gameOver();
+            return false; // Stop loop if dead
+        }
+
+        // Spawning Bullets (Auto-fire mode)
+        bulletSpawnedThisTick = false;
+        
+        // Randomly decide to shoot every 4-7 seconds, or always if high score
+        if(wave > 2) {
+            if(frames % Math.max(10, wave * 3) === 0 && (Math.random() > 0.7)) {
+                bullets.push(createBullet());
+                bulletSpawnedThisTick = true;
+            }
+
+            if(bulletSpawnedThisTick && !isMouseDown) {
+                bullets.push(createBullet());
+                bulletSpawnedThisTick = false;
+            }
+        }
+
+        // Update Bullets
+        for (let i = bullets.length - 1; i >= 0; i--) {
+            let b = bullets[i];
+            b.x += b.vx;
+
+            // Collision check for bullet vs enemy
+            let hit = false;
+            
+            for (let j = enemies.length - 1; j >= 0; j--) {
+                let e = enemies[j];
+                const dist = Math.hypot(b.x - e.x, b.y - e.y);
+                if (dist < b.radius + e.radius) {
+                    hit = true;
+                    enemies.splice(j, 1); // Remove enemy
+                    bullets.splice(i, 1); // Remove bullet
+                    
+                    score += e.hp;
+                    
+                    // Visual feedback
+                    createExplosion(e.x, e.y);
+                    
+                    break; 
+                }
+            }
+
+            // Remove off-screen bullets
+            if(b.x < 0 || b.x > canvas.width) {
+                bullets.splice(i, 1);
+            }
+        }
+
+        // Update Enemies & Collision
+        for (let i = enemies.length - 1; i >= 0; i--) {
+            let e = enemies[i];
+            // Move right towards player
+            if(e.y > centerY + 60) e.dy = 2; // Fall off map
+            else e.y += e.speed + (wave * 0.2); 
+
+            // Player Collision
+            const dist = Math.hypot(player.x - e.x, player.y - e.y);
+            if(dist < player.width/2 + e.radius) {
+                gameOver();
+                return false;
+            }
+
+            // Bullet hit enemy check (again for cleanup)
+        }
+
+        updateUI();
+        animationId = requestAnimationFrame(update);
+        return true; // Game still running
+    }
+
+    function updateUI() {
+        document.getElementById('scoreEl').innerText = Math.floor(score);
+    }
+
+    function draw() {
+        // Clear screen
+        ctx.fillStyle = '#222'; 
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Draw Base
+        ctx.fillStyle = '#4a90e2';
+        ctx.fillRect( (player.x - 175-30)/2, centerY - 80, 350+60, 70);
+
+        // Draw Enemies
+        ctx.fillStyle = '#3b2f2f';
+        enemies.forEach(e => {
+            // Simple patrol animation or just straight line for MVP? Straight line is easier to manage.
+            ctx.beginPath();
+            ctx.arc(centerX + (frames * 0.5), e.y, e.radius, Math.PI, 0);
+            ctx.fill();
+
+            // Health bar for enemy
+            const hpPercent = Math.max(0, e.hp / 40); 
+            ctx.fillStyle = 'red';
+            ctx.fillRect(e.x - (e.radius+5), e.y - 10, 4 * hpPercent + 2, 4);
+        });
+
+        // Draw Bullets/Projectiles
+        ctx.fillStyle = 'yellow';
+        bullets.forEach(b => {
+            ctx.beginPath();
+            ctx.arc(centerX - b.vx, b.y + 5, b.radius, Math.PI, 0);
+            ctx.fill();
+        });
+
+        // Draw Particles (Explosions)
+        particles.forEach(p => {
+            p.x -= p.vx;
+            p.y -= p.vy;
+            p.life--;
+            
+            if(p.life <= 0) return;
+
+            ctx.globalAlpha = p.life / 60;
+            ctx.fillStyle = 'orange';
+            ctx.beginPath();
+            ctx.arc(centerX + p.x, p.y - 10, 2*5, Math.PI * 1.3, Math.PI * -1.5);
+            ctx.fill();
+        });
+        
+        ctx.globalAlpha = 1;
+
+        requestAnimationFrame(draw);
+    }
+
+    // --- GAME FLOW CONTROLS ---
+
+    let gameRunning = false;
+    function startGame() {
+        // Reset State
+        score = 0;
+        wave = 1;
+        enemies = [];
+        bullets = [];
+        particles = [];
+        player.currentHealth = 100;
+        frames = 0;
+        
+        // UI Updates
+        document.getElementById('start-screen').classList.add('hidden');
+        document.getElementById('game-over-screen').classList.add('hidden');
+        
+        update();
+        gameRunning = true;
+    }
+
+    function gameOver() {
+        gameRunning = false;
+        canvas.style.display = 'none'; // Hide controls temporarily for cleaner look could be done here too
+        document.getElementById('game-over-screen').classList.remove('hidden');
+        document.querySelector('#game-over-screen h1').innerText = "Game Over";
+        document.getElementById('finalScore').innerText = `Wave: ${wave} | Score: ${score}`;
+        document.getElementById('restartBtn').onclick = startGame; // Enable restart button
+    }
+
+    document.getElementById('startBtn').onclick = startGame;
+    document.getElementById('restartBtn').onclick = startGame;
+
+    function updateUI() {
+        // Optional: Display player health visually on the side of base if it dies in a few waves?
+        // For this MVP, just rely on the number.
+    }
+
+</script>
+</body>
+</html>
